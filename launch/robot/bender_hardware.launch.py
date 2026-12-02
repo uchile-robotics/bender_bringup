@@ -8,7 +8,6 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
-# launch in charge of running bender's hardware on raspi
 
 CONTROLLER_MANAGER = '/bender/controller_manager'
 
@@ -22,12 +21,6 @@ DYNAMIXEL_LEFT_CONTROLLERS = [
     'left_arm_controller',
     'head_controller',
     'left_gripper_controller',
-]
-
-# Cadena derecha (/dev/dynamixel_right): brazo y gripper derechos
-DYNAMIXEL_RIGHT_CONTROLLERS = [
-    'right_arm_controller',
-    'right_gripper_controller',
 ]
 
 BASE_CONTROLLERS = [
@@ -53,7 +46,7 @@ def generate_launch_description():
     use_arms = LaunchConfiguration('use_arms')
     use_dynamixel = LaunchConfiguration('use_dynamixel')
     use_shoulders = LaunchConfiguration('use_shoulders')
-    use_dxl_right = LaunchConfiguration('use_dxl_right')
+    use_nero = LaunchConfiguration('use_nero')
     use_base = LaunchConfiguration('use_base')
     use_joy = LaunchConfiguration('use_joy')
     use_lidar = LaunchConfiguration('use_lidar')
@@ -63,23 +56,33 @@ def generate_launch_description():
 
     declare_use_arms = DeclareLaunchArgument(
         'use_arms', default_value='true',
-        description='Start shoulders, arms, grippers and head (ODrive + Dynamixel)'
+        description='Start the arms, grippers and head (NERO right arm, Dynamixel left arm and head)'
     )
     declare_use_dynamixel = DeclareLaunchArgument(
         'use_dynamixel', default_value='true',
-        description='Start the Dynamixel chains (arms, grippers, head). '
-                    'Only if use_arms is true; false keeps just the shoulders'
+        description='Start the left Dynamixel chain (left arm, left gripper, head). '
+                    'Only if use_arms is true'
     )
     declare_use_shoulders = DeclareLaunchArgument(
-        'use_shoulders', default_value='true',
+        'use_shoulders', default_value='false',
         description='Start the shoulders (ODrive + encoder Pico, which also drives the chest LED). '
                     'Only if use_arms is true'
     )
-    # Por defecto en false: el conversor USB-RS485 de la cadena derecha está dañado
-    declare_use_dxl_right = DeclareLaunchArgument(
-        'use_dxl_right', default_value='false',
-        description='Start the right Dynamixel chain (right arm and gripper). '
-                    'Only if use_dynamixel is true'
+    declare_use_nero = DeclareLaunchArgument(
+        'use_nero', default_value='true',
+        description='Start the NERO right arm (driver + controllers). Only if use_arms is true'
+    )
+    declare_nero_can_port = DeclareLaunchArgument(
+        'nero_can_port', default_value='can_nero',
+        description='CAN interface of the NERO'
+    )
+    declare_nero_speed_percent = DeclareLaunchArgument(
+        'nero_speed_percent', default_value='0',
+        description='NERO speed, 1-100 (0 = SDK default)'
+    )
+    declare_nero_use_driver = DeclareLaunchArgument(
+        'nero_use_driver', default_value='true',
+        description='Start agx_arm_ctrl; false if it already runs elsewhere'
     )
     declare_use_base = DeclareLaunchArgument(
         'use_base', default_value='true',
@@ -119,7 +122,7 @@ def generate_launch_description():
             ' use_arms:=', use_arms,
             ' use_dynamixel:=', use_dynamixel,
             ' use_shoulders:=', use_shoulders,
-            ' use_dxl_right:=', use_dxl_right,
+            ' use_dxl_right:=false',
             ' use_base:=', use_base,
         ]),
         value_type=str
@@ -142,7 +145,6 @@ def generate_launch_description():
         parameters=[controllers_yaml_path],
         arguments=['--ros-args',
             '--log-level', 'bender.controller_manager.hardware_component.system.DynamixelChainLeft:=error',
-            '--log-level', 'bender.controller_manager.hardware_component.system.DynamixelChainRight:=error',
             '--log-level', 'dynamixel_hardware_interface:=error'],
         output='screen'
     )
@@ -153,8 +155,6 @@ def generate_launch_description():
     dynamixel_on = AndSubstitution(use_arms, use_dynamixel)
     arm_spawners += [spawner(name, IfCondition(dynamixel_on))
                      for name in DYNAMIXEL_LEFT_CONTROLLERS]
-    arm_spawners += [spawner(name, IfCondition(AndSubstitution(dynamixel_on, use_dxl_right)))
-                     for name in DYNAMIXEL_RIGHT_CONTROLLERS]
     base_spawners = [spawner(name, IfCondition(use_base)) for name in BASE_CONTROLLERS]
 
     # Luz del pecho (Pico W en /dev/encoders). El hardware ShoulderJoint solo existe
@@ -167,6 +167,20 @@ def generate_launch_description():
                 IfCondition(AndSubstitution(shoulders_on, NotSubstitution(use_base))),
                 extra_args=['--controller-ros-args=-p estop_interface:=""']),
     ]
+
+    nero = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([
+                FindPackageShare('bender_moveit_config'), 'launch', 'nero.launch.py'
+            ])
+        ),
+        launch_arguments={
+            'can_port': LaunchConfiguration('nero_can_port'),
+            'speed_percent': LaunchConfiguration('nero_speed_percent'),
+            'use_driver': LaunchConfiguration('nero_use_driver'),
+        }.items(),
+        condition=IfCondition(AndSubstitution(use_arms, use_nero))
+    )
 
     joy_node = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -211,7 +225,10 @@ def generate_launch_description():
         declare_use_arms,
         declare_use_dynamixel,
         declare_use_shoulders,
-        declare_use_dxl_right,
+        declare_use_nero,
+        declare_nero_can_port,
+        declare_nero_speed_percent,
+        declare_nero_use_driver,
         declare_use_base,
         declare_use_joy,
         declare_use_lidar,
@@ -224,6 +241,7 @@ def generate_launch_description():
         *arm_spawners,
         *base_spawners,
         *chest_led_spawners,
+        nero,
         joy_node,
         lidar_node,
         camera_node,

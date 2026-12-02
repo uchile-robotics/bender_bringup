@@ -30,7 +30,7 @@ def generate_launch_description():
 
     declare_use_arms = DeclareLaunchArgument(
         'use_arms', default_value='true',
-        description='Start MoveIt (move_group). Needs use_arms:=true on the raspi'
+        description='Start MoveIt (move_group). Needs use_arms:=true (and use_nero:=true) on the raspi'
     )
     declare_use_base = DeclareLaunchArgument(
         'use_base', default_value='true',
