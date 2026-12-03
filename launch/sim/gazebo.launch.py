@@ -143,13 +143,8 @@ def generate_launch_description():
     controller_names = [
         "joint_state_broadcaster",
         "pioneer_base_controller",
-        "left_shoulder_controller",
-        "right_shoulder_controller",
-        "left_arm_controller",
-        "right_arm_controller",
         "head_controller",
-        "left_gripper_controller",
-        "right_gripper_controller",
+        # the NERO has no controllers in Gazebo yet: it stays at its initial pose
     ]
     spawners = [
         Node(

@@ -3,7 +3,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (AndSubstitution, Command, LaunchConfiguration,
-                                  NotSubstitution, PathJoinSubstitution)
+                                  PathJoinSubstitution)
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -11,16 +11,10 @@ from launch_ros.substitutions import FindPackageShare
 
 CONTROLLER_MANAGER = '/bender/controller_manager'
 
-SHOULDER_CONTROLLERS = [
-    'left_shoulder_controller',
-    'right_shoulder_controller',
-]
-
-# Cadena izquierda (/dev/dynamixel_left): brazo y gripper izquierdos y cabeza
-DYNAMIXEL_LEFT_CONTROLLERS = [
-    'left_arm_controller',
+# The left Dynamixel chain (/dev/dynamixel_left) only drives the head; the left arm is fixed.
+# The NERO right arm has its own controller_manager (nero.launch.py).
+HEAD_CONTROLLERS = [
     'head_controller',
-    'left_gripper_controller',
 ]
 
 BASE_CONTROLLERS = [
@@ -45,7 +39,6 @@ def generate_launch_description():
 
     use_arms = LaunchConfiguration('use_arms')
     use_dynamixel = LaunchConfiguration('use_dynamixel')
-    use_shoulders = LaunchConfiguration('use_shoulders')
     use_nero = LaunchConfiguration('use_nero')
     use_base = LaunchConfiguration('use_base')
     use_joy = LaunchConfiguration('use_joy')
@@ -56,17 +49,11 @@ def generate_launch_description():
 
     declare_use_arms = DeclareLaunchArgument(
         'use_arms', default_value='true',
-        description='Start the arms, grippers and head (NERO right arm, Dynamixel left arm and head)'
+        description='Start the NERO right arm and the head'
     )
     declare_use_dynamixel = DeclareLaunchArgument(
         'use_dynamixel', default_value='true',
-        description='Start the left Dynamixel chain (left arm, left gripper, head). '
-                    'Only if use_arms is true'
-    )
-    declare_use_shoulders = DeclareLaunchArgument(
-        'use_shoulders', default_value='false',
-        description='Start the shoulders (ODrive + encoder Pico, which also drives the chest LED). '
-                    'Only if use_arms is true'
+        description='Start the head (left Dynamixel chain). Only if use_arms is true'
     )
     declare_use_nero = DeclareLaunchArgument(
         'use_nero', default_value='true',
@@ -97,7 +84,7 @@ def generate_launch_description():
         description='Start the RPLidar C1 and its scan filter (publishes /scan)'
     )
     declare_use_camera = DeclareLaunchArgument(
-        'use_camera', default_value='true',
+        'use_camera', default_value='false',
         description='Start the USB camera (publishes /usb_cam/image_raw)'
     )
     declare_camera_device = DeclareLaunchArgument(
@@ -121,8 +108,6 @@ def generate_launch_description():
             ' hardware:=real',
             ' use_arms:=', use_arms,
             ' use_dynamixel:=', use_dynamixel,
-            ' use_shoulders:=', use_shoulders,
-            ' use_dxl_right:=false',
             ' use_base:=', use_base,
         ]),
         value_type=str
@@ -150,23 +135,9 @@ def generate_launch_description():
     )
 
     joint_state_broadcaster_spawner = spawner('joint_state_broadcaster')
-    shoulders_on = AndSubstitution(use_arms, use_shoulders)
-    arm_spawners = [spawner(name, IfCondition(shoulders_on)) for name in SHOULDER_CONTROLLERS]
     dynamixel_on = AndSubstitution(use_arms, use_dynamixel)
-    arm_spawners += [spawner(name, IfCondition(dynamixel_on))
-                     for name in DYNAMIXEL_LEFT_CONTROLLERS]
+    head_spawners = [spawner(name, IfCondition(dynamixel_on)) for name in HEAD_CONTROLLERS]
     base_spawners = [spawner(name, IfCondition(use_base)) for name in BASE_CONTROLLERS]
-
-    # Luz del pecho (Pico W en /dev/encoders). El hardware ShoulderJoint solo existe
-    # con use_arms y use_shoulders, y la state interface estop/pressed solo existe con
-    # use_base (la exporta el Pioneer), así que sin base se lanza con el e-stop deshabilitado.
-    chest_led_spawners = [
-        spawner('chest_led_controller',
-                IfCondition(AndSubstitution(shoulders_on, use_base))),
-        spawner('chest_led_controller',
-                IfCondition(AndSubstitution(shoulders_on, NotSubstitution(use_base))),
-                extra_args=['--controller-ros-args=-p estop_interface:=""']),
-    ]
 
     nero = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -224,7 +195,6 @@ def generate_launch_description():
     return LaunchDescription([
         declare_use_arms,
         declare_use_dynamixel,
-        declare_use_shoulders,
         declare_use_nero,
         declare_nero_can_port,
         declare_nero_speed_percent,
@@ -238,9 +208,8 @@ def generate_launch_description():
         robot_state_publisher,
         ros2_control_node,
         joint_state_broadcaster_spawner,
-        *arm_spawners,
+        *head_spawners,
         *base_spawners,
-        *chest_led_spawners,
         nero,
         joy_node,
         lidar_node,
