@@ -46,6 +46,10 @@ def generate_launch_description():
     use_camera = LaunchConfiguration('use_camera')
     camera_device = LaunchConfiguration('camera_device')
     camera_frame = LaunchConfiguration('camera_frame')
+    use_realsense = LaunchConfiguration('use_realsense')
+    realsense_profile = LaunchConfiguration('realsense_profile')
+    realsense_pointcloud = LaunchConfiguration('realsense_pointcloud')
+    realsense_compression = LaunchConfiguration('realsense_compression')
 
     declare_use_arms = DeclareLaunchArgument(
         'use_arms', default_value='true',
@@ -94,6 +98,26 @@ def generate_launch_description():
     declare_camera_frame = DeclareLaunchArgument(
         'camera_frame', default_value='usb_cam_link',
         description='frame_id of the published images'
+    )
+    declare_use_realsense = DeclareLaunchArgument(
+        'use_realsense', default_value='true',
+        description='Start the RealSense D435i (publishes /camera/camera/...)'
+    )
+    declare_realsense_profile = DeclareLaunchArgument(
+        'realsense_profile', default_value='640x480x30',
+        description='WIDTHxHEIGHTxFPS for the depth and color streams'
+    )
+    declare_realsense_pointcloud = DeclareLaunchArgument(
+        'realsense_pointcloud', default_value='false',
+        description='false (default) = only images (compressed transports); the cloud '
+                    'is rebuilt on another machine with depth_image_proc. true = generate '
+                    'the cloud on the robot and publish it compressed '
+                    '(/camera/pc/<realsense_compression>)'
+    )
+    declare_realsense_compression = DeclareLaunchArgument(
+        'realsense_compression', default_value='draco',
+        description='point_cloud_transport plugin for the cloud: draco (lossy, smaller, '
+                    'more CPU), zstd or zlib (lossless)'
     )
 
     urdf_path = PathJoinSubstitution([description_pkg, 'urdf', 'bender.xacro'])
@@ -181,6 +205,57 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(use_camera)
     )
+    # RealSense D435i. Topics under /camera/camera/... The camera frames (camera_link and
+    # optical frames) come from the URDF via robot_state_publisher, so the driver must not
+    # publish TF.
+    pointcloud_params = {
+        'enable': realsense_pointcloud,
+        'stream_filter': 2,         # color texture
+        'stream_index_filter': 0,
+    }
+    realsense_node = Node(
+        package='realsense2_camera',
+        executable='realsense2_camera_node',
+        name='camera',
+        namespace='camera',
+        parameters=[{
+            'publish_tf': False,
+            'enable_color': True,
+            'enable_depth': True,
+            # The IMU is not used (and needs /sys writable in the container)
+            'enable_gyro': False,
+            'enable_accel': False,
+            'depth_module.depth_profile': realsense_profile,
+            'rgb_camera.color_profile': realsense_profile,
+            # Depth aligned to color: lets another machine rebuild the cloud from the
+            # compressed images (depth_image_proc point_cloud_xyzrgb)
+            'align_depth.enable': True,
+            # On ARM (raspi) the pointcloud filter is named "pointcloud__neon_";
+            # on x86 it is "pointcloud". The one that does not exist is ignored.
+            **{f'pointcloud__neon_.{k}': v for k, v in pointcloud_params.items()},
+            **{f'pointcloud.{k}': v for k, v in pointcloud_params.items()},
+        }],
+        output='screen',
+        condition=IfCondition(use_realsense)
+    )
+
+    # Compresses the cloud to /camera/pc/<transport> so it can be sent over the network.
+    # To view it on another machine:
+    #   ros2 run point_cloud_transport republish --ros-args -p in_transport:=<transport> \
+    #     -p out_transport:=raw -r in/<transport>:=/camera/pc/<transport> -r out:=/camera/pc_decoded
+    pointcloud_encoder = Node(
+        package='point_cloud_transport',
+        executable='republish',
+        name='pointcloud_encoder',
+        parameters=[{'in_transport': 'raw', 'out_transport': realsense_compression}],
+        # The plugin creates "out/<transport>": the "out" remap alone does not apply to it
+        remappings=[
+            ('in', '/camera/camera/depth/color/points'),
+            (['out/', realsense_compression], ['/camera/pc/', realsense_compression]),
+        ],
+        output='screen',
+        condition=IfCondition(AndSubstitution(use_realsense, realsense_pointcloud))
+    )
 
     # Va junto al hardware para que el joystick mantenga la prioridad sobre Nav2
     # aunque se caiga el computador de arriba o la red.
@@ -205,6 +280,10 @@ def generate_launch_description():
         declare_use_camera,
         declare_camera_device,
         declare_camera_frame,
+        declare_use_realsense,
+        declare_realsense_profile,
+        declare_realsense_pointcloud,
+        declare_realsense_compression,
         robot_state_publisher,
         ros2_control_node,
         joint_state_broadcaster_spawner,
@@ -214,5 +293,7 @@ def generate_launch_description():
         joy_node,
         lidar_node,
         camera_node,
+        realsense_node,
+        pointcloud_encoder,
         twist_mux,
     ])
