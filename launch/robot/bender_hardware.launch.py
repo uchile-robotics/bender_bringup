@@ -3,31 +3,18 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (AndSubstitution, Command, LaunchConfiguration,
-                                  NotSubstitution, PathJoinSubstitution)
+                                  PathJoinSubstitution)
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
-# launch in charge of running bender's hardware on raspi
 
 CONTROLLER_MANAGER = '/bender/controller_manager'
 
-SHOULDER_CONTROLLERS = [
-    'left_shoulder_controller',
-    'right_shoulder_controller',
-]
-
-# Cadena izquierda (/dev/dynamixel_left): brazo y gripper izquierdos y cabeza
-DYNAMIXEL_LEFT_CONTROLLERS = [
-    'left_arm_controller',
+# The left Dynamixel chain (/dev/dynamixel_left) only drives the head; the left arm is fixed.
+# The NERO right arm has its own controller_manager (nero.launch.py).
+HEAD_CONTROLLERS = [
     'head_controller',
-    'left_gripper_controller',
-]
-
-# Cadena derecha (/dev/dynamixel_right): brazo y gripper derechos
-DYNAMIXEL_RIGHT_CONTROLLERS = [
-    'right_arm_controller',
-    'right_gripper_controller',
 ]
 
 BASE_CONTROLLERS = [
@@ -52,34 +39,41 @@ def generate_launch_description():
 
     use_arms = LaunchConfiguration('use_arms')
     use_dynamixel = LaunchConfiguration('use_dynamixel')
-    use_shoulders = LaunchConfiguration('use_shoulders')
-    use_dxl_right = LaunchConfiguration('use_dxl_right')
+    use_nero = LaunchConfiguration('use_nero')
     use_base = LaunchConfiguration('use_base')
     use_joy = LaunchConfiguration('use_joy')
     use_lidar = LaunchConfiguration('use_lidar')
     use_camera = LaunchConfiguration('use_camera')
     camera_device = LaunchConfiguration('camera_device')
     camera_frame = LaunchConfiguration('camera_frame')
+    use_realsense = LaunchConfiguration('use_realsense')
+    realsense_profile = LaunchConfiguration('realsense_profile')
+    realsense_pointcloud = LaunchConfiguration('realsense_pointcloud')
+    realsense_compression = LaunchConfiguration('realsense_compression')
 
     declare_use_arms = DeclareLaunchArgument(
         'use_arms', default_value='true',
-        description='Start shoulders, arms, grippers and head (ODrive + Dynamixel)'
+        description='Start the NERO right arm and the head'
     )
     declare_use_dynamixel = DeclareLaunchArgument(
         'use_dynamixel', default_value='true',
-        description='Start the Dynamixel chains (arms, grippers, head). '
-                    'Only if use_arms is true; false keeps just the shoulders'
+        description='Start the head (left Dynamixel chain). Only if use_arms is true'
     )
-    declare_use_shoulders = DeclareLaunchArgument(
-        'use_shoulders', default_value='true',
-        description='Start the shoulders (ODrive + encoder Pico, which also drives the chest LED). '
-                    'Only if use_arms is true'
+    declare_use_nero = DeclareLaunchArgument(
+        'use_nero', default_value='true',
+        description='Start the NERO right arm (driver + controllers). Only if use_arms is true'
     )
-    # Por defecto en false: el conversor USB-RS485 de la cadena derecha está dañado
-    declare_use_dxl_right = DeclareLaunchArgument(
-        'use_dxl_right', default_value='false',
-        description='Start the right Dynamixel chain (right arm and gripper). '
-                    'Only if use_dynamixel is true'
+    declare_nero_can_port = DeclareLaunchArgument(
+        'nero_can_port', default_value='can_nero',
+        description='CAN interface of the NERO'
+    )
+    declare_nero_speed_percent = DeclareLaunchArgument(
+        'nero_speed_percent', default_value='0',
+        description='NERO speed, 1-100 (0 = SDK default)'
+    )
+    declare_nero_use_driver = DeclareLaunchArgument(
+        'nero_use_driver', default_value='true',
+        description='Start agx_arm_ctrl; false if it already runs elsewhere'
     )
     declare_use_base = DeclareLaunchArgument(
         'use_base', default_value='true',
@@ -94,7 +88,7 @@ def generate_launch_description():
         description='Start the RPLidar C1 and its scan filter (publishes /scan)'
     )
     declare_use_camera = DeclareLaunchArgument(
-        'use_camera', default_value='true',
+        'use_camera', default_value='false',
         description='Start the USB camera (publishes /usb_cam/image_raw)'
     )
     declare_camera_device = DeclareLaunchArgument(
@@ -104,6 +98,26 @@ def generate_launch_description():
     declare_camera_frame = DeclareLaunchArgument(
         'camera_frame', default_value='usb_cam_link',
         description='frame_id of the published images'
+    )
+    declare_use_realsense = DeclareLaunchArgument(
+        'use_realsense', default_value='true',
+        description='Start the RealSense D435i (publishes /camera/camera/...)'
+    )
+    declare_realsense_profile = DeclareLaunchArgument(
+        'realsense_profile', default_value='640x480x30',
+        description='WIDTHxHEIGHTxFPS for the depth and color streams'
+    )
+    declare_realsense_pointcloud = DeclareLaunchArgument(
+        'realsense_pointcloud', default_value='false',
+        description='false (default) = only images (compressed transports); the cloud '
+                    'is rebuilt on another machine with depth_image_proc. true = generate '
+                    'the cloud on the robot and publish it compressed '
+                    '(/camera/pc/<realsense_compression>)'
+    )
+    declare_realsense_compression = DeclareLaunchArgument(
+        'realsense_compression', default_value='draco',
+        description='point_cloud_transport plugin for the cloud: draco (lossy, smaller, '
+                    'more CPU), zstd or zlib (lossless)'
     )
 
     urdf_path = PathJoinSubstitution([description_pkg, 'urdf', 'bender.xacro'])
@@ -118,8 +132,6 @@ def generate_launch_description():
             ' hardware:=real',
             ' use_arms:=', use_arms,
             ' use_dynamixel:=', use_dynamixel,
-            ' use_shoulders:=', use_shoulders,
-            ' use_dxl_right:=', use_dxl_right,
             ' use_base:=', use_base,
         ]),
         value_type=str
@@ -142,31 +154,28 @@ def generate_launch_description():
         parameters=[controllers_yaml_path],
         arguments=['--ros-args',
             '--log-level', 'bender.controller_manager.hardware_component.system.DynamixelChainLeft:=error',
-            '--log-level', 'bender.controller_manager.hardware_component.system.DynamixelChainRight:=error',
             '--log-level', 'dynamixel_hardware_interface:=error'],
         output='screen'
     )
 
     joint_state_broadcaster_spawner = spawner('joint_state_broadcaster')
-    shoulders_on = AndSubstitution(use_arms, use_shoulders)
-    arm_spawners = [spawner(name, IfCondition(shoulders_on)) for name in SHOULDER_CONTROLLERS]
     dynamixel_on = AndSubstitution(use_arms, use_dynamixel)
-    arm_spawners += [spawner(name, IfCondition(dynamixel_on))
-                     for name in DYNAMIXEL_LEFT_CONTROLLERS]
-    arm_spawners += [spawner(name, IfCondition(AndSubstitution(dynamixel_on, use_dxl_right)))
-                     for name in DYNAMIXEL_RIGHT_CONTROLLERS]
+    head_spawners = [spawner(name, IfCondition(dynamixel_on)) for name in HEAD_CONTROLLERS]
     base_spawners = [spawner(name, IfCondition(use_base)) for name in BASE_CONTROLLERS]
 
-    # Luz del pecho (Pico W en /dev/encoders). El hardware ShoulderJoint solo existe
-    # con use_arms y use_shoulders, y la state interface estop/pressed solo existe con
-    # use_base (la exporta el Pioneer), así que sin base se lanza con el e-stop deshabilitado.
-    chest_led_spawners = [
-        spawner('chest_led_controller',
-                IfCondition(AndSubstitution(shoulders_on, use_base))),
-        spawner('chest_led_controller',
-                IfCondition(AndSubstitution(shoulders_on, NotSubstitution(use_base))),
-                extra_args=['--controller-ros-args=-p estop_interface:=""']),
-    ]
+    nero = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([
+                FindPackageShare('bender_moveit_config'), 'launch', 'nero.launch.py'
+            ])
+        ),
+        launch_arguments={
+            'can_port': LaunchConfiguration('nero_can_port'),
+            'speed_percent': LaunchConfiguration('nero_speed_percent'),
+            'use_driver': LaunchConfiguration('nero_use_driver'),
+        }.items(),
+        condition=IfCondition(AndSubstitution(use_arms, use_nero))
+    )
 
     joy_node = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -196,6 +205,57 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(use_camera)
     )
+    # RealSense D435i. Topics under /camera/camera/... The camera frames (camera_link and
+    # optical frames) come from the URDF via robot_state_publisher, so the driver must not
+    # publish TF.
+    pointcloud_params = {
+        'enable': realsense_pointcloud,
+        'stream_filter': 2,         # color texture
+        'stream_index_filter': 0,
+    }
+    realsense_node = Node(
+        package='realsense2_camera',
+        executable='realsense2_camera_node',
+        name='camera',
+        namespace='camera',
+        parameters=[{
+            'publish_tf': False,
+            'enable_color': True,
+            'enable_depth': True,
+            # The IMU is not used (and needs /sys writable in the container)
+            'enable_gyro': False,
+            'enable_accel': False,
+            'depth_module.depth_profile': realsense_profile,
+            'rgb_camera.color_profile': realsense_profile,
+            # Depth aligned to color: lets another machine rebuild the cloud from the
+            # compressed images (depth_image_proc point_cloud_xyzrgb)
+            'align_depth.enable': True,
+            # On ARM (raspi) the pointcloud filter is named "pointcloud__neon_";
+            # on x86 it is "pointcloud". The one that does not exist is ignored.
+            **{f'pointcloud__neon_.{k}': v for k, v in pointcloud_params.items()},
+            **{f'pointcloud.{k}': v for k, v in pointcloud_params.items()},
+        }],
+        output='screen',
+        condition=IfCondition(use_realsense)
+    )
+
+    # Compresses the cloud to /camera/pc/<transport> so it can be sent over the network.
+    # To view it on another machine:
+    #   ros2 run point_cloud_transport republish --ros-args -p in_transport:=<transport> \
+    #     -p out_transport:=raw -r in/<transport>:=/camera/pc/<transport> -r out:=/camera/pc_decoded
+    pointcloud_encoder = Node(
+        package='point_cloud_transport',
+        executable='republish',
+        name='pointcloud_encoder',
+        parameters=[{'in_transport': 'raw', 'out_transport': realsense_compression}],
+        # The plugin creates "out/<transport>": the "out" remap alone does not apply to it
+        remappings=[
+            ('in', '/camera/camera/depth/color/points'),
+            (['out/', realsense_compression], ['/camera/pc/', realsense_compression]),
+        ],
+        output='screen',
+        condition=IfCondition(AndSubstitution(use_realsense, realsense_pointcloud))
+    )
 
     # Va junto al hardware para que el joystick mantenga la prioridad sobre Nav2
     # aunque se caiga el computador de arriba o la red.
@@ -210,22 +270,30 @@ def generate_launch_description():
     return LaunchDescription([
         declare_use_arms,
         declare_use_dynamixel,
-        declare_use_shoulders,
-        declare_use_dxl_right,
+        declare_use_nero,
+        declare_nero_can_port,
+        declare_nero_speed_percent,
+        declare_nero_use_driver,
         declare_use_base,
         declare_use_joy,
         declare_use_lidar,
         declare_use_camera,
         declare_camera_device,
         declare_camera_frame,
+        declare_use_realsense,
+        declare_realsense_profile,
+        declare_realsense_pointcloud,
+        declare_realsense_compression,
         robot_state_publisher,
         ros2_control_node,
         joint_state_broadcaster_spawner,
-        *arm_spawners,
+        *head_spawners,
         *base_spawners,
-        *chest_led_spawners,
+        nero,
         joy_node,
         lidar_node,
         camera_node,
+        realsense_node,
+        pointcloud_encoder,
         twist_mux,
     ])
